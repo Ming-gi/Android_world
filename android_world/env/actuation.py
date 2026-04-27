@@ -25,6 +25,87 @@ from android_world.env import json_action
 from android_world.env import representation_utils
 
 
+def _get_element_center(
+    screen_elements: list[Any], index: int
+) -> tuple[int, int]:
+  """Returns the center coordinates for a screen element."""
+  if index < 0 or index >= len(screen_elements):
+    raise ValueError(
+        f'Invalid element index: {index}, must be between 0 and'
+        f' {len(screen_elements)-1}.'
+    )
+  element = screen_elements[index]
+  if element.bbox_pixels is None:
+    raise ValueError('Bbox is not present on element.')
+  x, y = element.bbox_pixels.center
+  return int(x), int(y)
+
+
+def _normalize_draw_point(
+    point: list[float | int], screen_size: tuple[int, int]
+) -> tuple[int, int]:
+  """Converts a draw point to screen coordinates.
+
+  Points in [0, 1] are treated as normalized coordinates. Larger values are
+  treated as absolute pixels.
+  """
+  screen_width, screen_height = screen_size
+  x, y = point
+  if 0 <= x <= 1 and 0 <= y <= 1:
+    x = x * screen_width
+    y = y * screen_height
+  return int(x), int(y)
+
+
+def _get_scroll_gesture_points(
+    x_min: int,
+    y_min: int,
+    x_max: int,
+    y_max: int,
+    direction: str,
+) -> tuple[int, int, int, int]:
+  """Returns a shorter swipe path for controlled scroll gestures."""
+  width = max(x_max - x_min, 1)
+  height = max(y_max - y_min, 1)
+  center_x = (x_min + x_max) // 2
+  center_y = (y_min + y_max) // 2
+  horizontal_offset = max(int(width * 0.3), 1)
+  vertical_offset = max(int(height * 0.3), 1)
+
+  if direction == 'down':
+    return (
+        center_x,
+        min(y_max - 1, center_y + vertical_offset),
+        center_x,
+        max(y_min + 1, center_y - vertical_offset),
+    )
+  if direction == 'up':
+    return (
+        center_x,
+        max(y_min + 1, center_y - vertical_offset),
+        center_x,
+        min(y_max - 1, center_y + vertical_offset),
+    )
+  if direction == 'right':
+    return (
+        max(x_min + 1, center_x - horizontal_offset),
+        center_y,
+        min(x_max - 1, center_x + horizontal_offset),
+        center_y,
+    )
+  if direction == 'left':
+    return (
+        min(x_max - 1, center_x + horizontal_offset),
+        center_y,
+        max(x_min + 1, center_x - horizontal_offset),
+        center_y,
+    )
+  raise ValueError(f'Invalid scroll direction: {direction}')
+
+
+_SCROLL_DURATION_MS = 800
+
+
 def execute_adb_action(
     action: json_action.JSONAction,
     screen_elements: list[Any],  # list[UIElement]
@@ -44,16 +125,7 @@ def execute_adb_action(
     x = action.x
     y = action.y
     if idx is not None:
-      if idx < 0 or idx >= len(screen_elements):
-        raise ValueError(
-            f'Invalid element index: {idx}, must be between 0 and'
-            f' {len(screen_elements)-1}.'
-        )
-      element = screen_elements[idx]
-      if element.bbox_pixels is None:
-        raise ValueError('Bbox is not present on element.')
-      x, y = element.bbox_pixels.center
-      x, y = int(x), int(y)
+      x, y = _get_element_center(screen_elements, idx)
       if action.action_type == 'click':
         adb_utils.tap_screen(x, y, env)
       elif action.action_type == 'double_tap':
@@ -118,27 +190,32 @@ def execute_adb_action(
   elif action.action_type == 'navigate_back':
     adb_utils.press_back_button(env)
 
-  elif action.action_type == 'press_keyboard':
+  elif action.action_type == json_action.PRESS_KEYBOARD:
     adb_utils.press_keyboard_generic(action.keycode, env)
-  elif action.action_type == 'drag_and_drop':
+  elif action.action_type == json_action.DRAG_AND_DROP:
     if action.touch_xy is not None and action.lift_xy is not None:
-      command = adb_utils.generate_drag_and_drop_command(
-          action.touch_xy[0],
-          action.touch_xy[1],
-          action.lift_xy[0],
-          action.lift_xy[1],
-          4000,
-      )
-      adb_utils.issue_generic_request(command, env)
+      touch_xy = action.touch_xy
+      lift_xy = action.lift_xy
+    elif action.touch_index is not None and action.lift_index is not None:
+      touch_xy = _get_element_center(screen_elements, action.touch_index)
+      lift_xy = _get_element_center(screen_elements, action.lift_index)
     else:
       logging.warning(
-          'Drag and drop action indicated, but no coordinates provided. No '
-          'action will be executed.'
+          'Drag and drop action indicated, but no coordinates or indexes'
+          ' provided. No action will be executed.'
       )
+      return
+    command = adb_utils.generate_drag_and_drop_command(
+        touch_xy[0],
+        touch_xy[1],
+        lift_xy[0],
+        lift_xy[1],
+        4000,
+    )
+    adb_utils.issue_generic_request(command, env)
   elif action.action_type == 'scroll':
-
     screen_width, screen_height = screen_size
-    if action.index:
+    if action.index is not None:
       x_min, y_min, x_max, y_max = (
           max(screen_elements[action.index].bbox_pixels.x_min, 0),
           max(screen_elements[action.index].bbox_pixels.y_min, 0),
@@ -148,21 +225,15 @@ def execute_adb_action(
     else:
       x_min, y_min, x_max, y_max = (0, 0, screen_width, screen_height)
 
-    start_x, start_y = (x_min + x_max) // 2, (y_min + y_max) // 2
-    direction = action.direction
-    if direction == 'down':
-      end_x, end_y = (x_min + x_max) // 2, y_min
-    elif direction == 'up':
-      end_x, end_y = (x_min + x_max) // 2, y_max
-    elif direction == 'right':
-      end_x, end_y = x_min, (y_min + y_max) // 2
-    elif direction == 'left':
-      end_x, end_y = x_max, (y_min + y_max) // 2
-    else:
-      print('Invalid direction')
-      return
+    start_x, start_y, end_x, end_y = _get_scroll_gesture_points(
+        x_min, y_min, x_max, y_max, action.direction
+    )
     command = adb_utils.generate_swipe_command(
-        int(start_x), int(start_y), int(end_x), int(end_y)
+        int(start_x),
+        int(start_y),
+        int(end_x),
+        int(end_y),
+        _SCROLL_DURATION_MS,
     )
     adb_utils.issue_generic_request(command, env)
 
@@ -196,11 +267,66 @@ def execute_adb_action(
       adb_utils.launch_app(app_name, env)
     else:
       raise ValueError('No app name provided')
+  #DELETE: Focus the element first if index or coordinates are provided.
+  elif action.action_type == json_action.DELETE:
+    if action.index is not None:
+      click_action = copy.deepcopy(action)
+      click_action.action_type = 'click'
+      execute_adb_action(click_action, screen_elements, screen_size, env)
+      time.sleep(0.3)
+    elif action.x is not None and action.y is not None:
+      click_action = copy.deepcopy(action)
+      click_action.action_type = 'click'
+      execute_adb_action(click_action, screen_elements, screen_size, env)
+      time.sleep(0.3)
+
+    # If clear_text flag is set, or delete_count indicates 'all' (or is None),
+    # try to clear the entire input using select-all + delete sequence.
+    if action.clear_text or action.delete_count is None or (
+        isinstance(action.delete_count, str)
+        and action.delete_count.lower() == 'all'
+    ):
+      # Use the same sequence used elsewhere to select-all then delete.
+      adb_utils.issue_generic_request(
+          [
+              'shell',
+              'input',
+              'keycombination',
+              '113',
+              '29',
+              '&&',
+              'input',
+              'keyevent',
+              '67',
+          ],
+          env,
+      )
+      time.sleep(0.3)
+    else:
+      # Otherwise send individual delete keyevents delete_count times.
+      try:
+        delete_times = int(action.delete_count)
+      except Exception:
+        delete_times = 1
+      for _ in range(delete_times):
+        adb_utils.issue_generic_request(
+            ['shell', 'input', 'keyevent', 'KEYCODE_DEL'], env
+        )
+        time.sleep(0.05)
 
   elif action.action_type == 'wait':
     time.sleep(1.0)
 
-  elif action.action_type == 'launch_adb_activity':
+  elif action.action_type == json_action.DRAW:
+    for start, end in zip(action.path, action.path[1:]):
+      start_x, start_y = _normalize_draw_point(start, screen_size)
+      end_x, end_y = _normalize_draw_point(end, screen_size)
+      request = adb_utils.generate_swipe_command(
+          start_x, start_y, end_x, end_y, duration_ms=50
+      )
+      adb_utils.issue_generic_request(request, env)
+
+  elif action.action_type == json_action.LAUNCH_ADB_ACTIVITY:
     if action.activity_nickname == 'app_drawer':
       adb_utils.press_home_button(env)
       time.sleep(1.0)
@@ -217,7 +343,7 @@ def execute_adb_action(
           start_x, start_y, end_x, end_y, duration_ms=10
       )
       adb_utils.issue_generic_request(request, env)
-  elif action.action_type == 'change_orientation':
+  elif action.action_type == json_action.CHANGE_ORIENTATION:
     adb_utils.change_orientation(action.orientation, env)
   elif action.action_type == json_action.UNKNOWN:
     print('Unknown action type; no action will be executed. Try again...')

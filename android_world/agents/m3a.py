@@ -24,133 +24,57 @@ from android_world.agents import m3a_utils
 from android_world.env import interface
 from android_world.env import json_action
 from android_world.env import representation_utils
+from android_world.utils import device_time_grounding
 
 PROMPT_PREFIX = (
-    'You are an agent who can operate an Android phone on behalf of a user.'
-    " Based on user's goal/request, you may\n"
-    '- Answer back if the request/goal is a question (or a chat message),'
-    ' like user asks "What is my schedule for today?".\n'
-    '- Complete some tasks described in the requests/goals by'
-    ' performing actions (step by step) on the phone.\n\n'
-    'When given a user request, you will try to complete it step by step.'
-    ' At each step, you will be given the current screenshot (including the'
-    ' original screenshot and the same screenshot with bounding'
-    ' boxes and numeric indexes added to some UI elements) and a history of'
-    ' what you have done (in text). Based on these pieces of information and'
-    ' the goal, you must choose to perform one of the'
-    ' action in the following list (action description followed by the JSON'
-    ' format) by outputing the action in the correct JSON format.\n'
-    '- If you think the task has been completed, finish the task by using the'
-    ' status action with complete as goal_status:'
-    ' `{{"action_type": "status", "goal_status": "complete"}}`\n'
-    "- If you think the task is not feasible (including cases like you don't"
-    ' have enough information or can not perform some necessary actions),'
-    ' finish by using the `status` action with infeasible as goal_status:'
-    ' `{{"action_type": "status", "goal_status": "infeasible"}}`\n'
-    "- Answer user's question:"
-    ' `{{"action_type": "answer", "text": "<answer_text>"}}`\n'
-    '- Click/tap on an element on the screen. We have added marks (bounding'
-    ' boxes with numeric indexes on their TOP LEFT corner) to most of the UI'
-    ' elements in the screenshot, use the numeric index to indicate which'
-    ' element you want to click:'
-    ' `{{"action_type": "click", "index": <target_index>}}`.\n'
-    '- Long press on an element on the screen, similar with the click action'
-    ' above, use the numeric label on the bounding box to indicate which'
-    ' element you want to long press:'
-    ' `{{"action_type": "long_press", "index": <target_index>}}`.\n'
-    '- Type text into a text field (this action contains clicking the text'
-    ' field, typing in the text and pressing the enter, so no need to click on'
-    ' the target field to start), use the numeric label'
-    ' on the bounding box to indicate the target text field:'
-    ' `{{"action_type": "input_text", "text": <text_input>,'
-    ' "index": <target_index>}}`\n'
-    '- Press the Enter key: `{{"action_type": "keyboard_enter"}}`\n'
-    '- Navigate to the home screen: `{{"action_type": "navigate_home"}}`\n'
-    '- Navigate back: `{{"action_type": "navigate_back"}}`\n'
-    '- Scroll the screen or a scrollable UI element in one of the four'
-    ' directions, use the same numeric index as above if you want to scroll a'
-    ' specific UI element, leave it empty when scroll the whole screen:'
-    ' `{{"action_type": "scroll", "direction": <up, down, left, right>,'
-    ' "index": <optional_target_index>}}`\n'
-    '- Open an app (nothing will happen if the app is not'
-    ' installed): `{{"action_type": "open_app", "app_name": <name>}}`\n'
-    '- Wait for the screen to update: `{{"action_type": "wait"}}`\n'
+    'You are an Android automation agent. Based on the user goal, either:\n'
+    '- Answer questions directly using the `answer` action, or\n'
+    '- Complete tasks by performing actions step by step.\n\n'
+    'At each step, you receive UI element descriptions with indices and action history.\n'
+    'Output an action in JSON format. Available actions:\n'
+    '- Complete/fail: `{{"action_type": "status", "goal_status": "complete|infeasible"}}`\n'
+    '- Answer: `{{"action_type": "answer", "text": "<text>"}}`\n'
+    '- Click: `{{"action_type": "click", "index": <index>}}` or `{{"action_type": "click", "x": <x>, "y": <y>}}`\n'
+    '- Long press: `{{"action_type": "long_press", "index": <index>}}`\n'
+    '- Type text: `{{"action_type": "input_text", "text": <text>, "index": <index>}}`\n'
+    '- Scroll: `{{"action_type": "scroll", "direction": "up|down|left|right", "index": <optional_index>}}`\n'
+    '- Open app: `{{"action_type": "open_app", "app_name": "<name>"}}`\n'
+    '- Keyboard: `{{"action_type": "keyboard_enter"}}`\n'
+    '- Navigate: `{{"action_type": "navigate_home|navigate_back"}}`\n'
+    '- Wait: `{{"action_type": "wait"}}`\n'
+    '- Delete: `{{"action_type": "delete", "index": <index>|"delete_count": <n>}}`\n'
+    '- Drag and drop: `{{"action_type": "drag_and_drop", "touch_index": <i>, "lift_index": <j>}}` or `{{"action_type": "drag_and_drop", "touch_xy": [<x1>,<y1>], "lift_xy": [<x2>,<y2>]}}`\n'
+    '- Draw: `{{"action_type": "draw", "path": [[x1,y1],[x2,y2],...]}}`\n'
 )
-
 
 GUIDANCE = (
-    'Here are some useful guidelines you need to follow:\n'
-    'General:\n'
-    '- Usually there will be multiple ways to complete a task, pick the'
-    ' easiest one. Also when something does not work as expected (due'
-    ' to various reasons), sometimes a simple retry can solve the problem,'
-    " but if it doesn't (you can see that from the history),"
-    ' SWITCH to other solutions.\n'
-    '- Sometimes you may need to navigate the phone to gather information'
-    ' needed to complete the task, for example if user asks'
-    ' "what is my schedule tomorrow", then you may want to open the calendar'
-    ' app (using the `open_app` action), look up information there, answer'
-    " user's question (using the `answer` action) and finish (using"
-    ' the `status` action with complete as goal_status).\n'
-    '- For requests that are questions (or chat messages), remember to use'
-    ' the `answer` action to reply to user explicitly before finish!'
-    ' Merely displaying the answer on the screen is NOT sufficient (unless'
-    ' the goal is something like "show me ...").\n'
-    '- If the desired state is already achieved (e.g., enabling Wi-Fi when'
-    " it's already on), you can just complete the task.\n"
-    'Action Related:\n'
-    '- Use the `open_app` action whenever you want to open an app'
-    ' (nothing will happen if the app is not installed), do not use the'
-    ' app drawer to open an app unless all other ways have failed.\n'
-    '- Use the `input_text` action whenever you want to type'
-    ' something (including password) instead of clicking characters on the'
-    ' keyboard one by one. Sometimes there is some default text in the text'
-    ' field you want to type in, remember to delete them before typing.\n'
-    '- For `click`, `long_press` and `input_text`, the index parameter you'
-    ' pick must be VISIBLE in the screenshot and also in the UI element'
-    ' list given to you (some elements in the list may NOT be visible on'
-    ' the screen so you can not interact with them).\n'
-    '- Consider exploring the screen by using the `scroll`'
-    ' action with different directions to reveal additional content.\n'
-    '- The direction parameter for the `scroll` action can be confusing'
-    " sometimes as it's opposite to swipe, for example, to view content at the"
-    ' bottom, the `scroll` direction should be set to "down". It has been'
-    ' observed that you have difficulties in choosing the correct direction, so'
-    ' if one does not work, try the opposite as well.\n'
-    'Text Related Operations:\n'
-    '- Normally to select certain text on the screen: <i> Enter text selection'
-    ' mode by long pressing the area where the text is, then some of the words'
-    ' near the long press point will be selected (highlighted with two pointers'
-    ' indicating the range) and usually a text selection bar will also appear'
-    ' with options like `copy`, `paste`, `select all`, etc.'
-    ' <ii> Select the exact text you need. Usually the text selected from the'
-    ' previous step is NOT the one you want, you need to adjust the'
-    ' range by dragging the two pointers. If you want to select all text in'
-    ' the text field, simply click the `select all` button in the bar.\n'
-    "- At this point, you don't have the ability to drag something around the"
-    ' screen, so in general you can not select arbitrary text.\n'
-    '- To delete some text: the most traditional way is to place the cursor'
-    ' at the right place and use the backspace button in the keyboard to'
-    ' delete the characters one by one (can long press the backspace to'
-    ' accelerate if there are many to delete). Another approach is to first'
-    ' select the text you want to delete, then click the backspace button'
-    ' in the keyboard.\n'
-    '- To copy some text: first select the exact text you want to copy, which'
-    ' usually also brings up the text selection bar, then click the `copy`'
-    ' button in bar.\n'
-    '- To paste text into a text box, first long press the'
-    ' text box, then usually the text selection bar will appear with a'
-    ' `paste` button in it.\n'
-    '- When typing into a text field, sometimes an auto-complete dropdown'
-    ' list will appear. This usually indicating this is a enum field and you'
-    ' should try to select the best match by clicking the corresponding one'
-    ' in the list.\n'
+    'Guidelines:\n'
+    'Actions :\n'
+    '1. When need to open app, ALWAYS use `open_app` to open apps - this is the primary way to navigate. Do not use app drawer unless necessary.\n'
+    '2. When you need to open a file in the app, ALWAYS use the `long_press` and `More` options (usually the three-dot icon) to access specific actions.\n'
+    '3. Use `click` or `long_press` to interact with UI elements (index must be VISIBLE).\n'
+    '4. Use `delete` to remove text in text fields.\n'
+    '5. Use `input_text` to type into text fields instead of clicking each character.\n'
+    '6. Use `scroll` to reveal more content (direction is opposite to swipe: "down" to view bottom content).\n'
+    '7. For sliders or seekbars (for example brightness or volume), prefer `drag_and_drop` or an explicit coordinate `click` near the target position. Do not use `click` with only an element index to set a slider value, because index click targets the center of the element.\n'
+    '8. After adjusting a slider/seekbar, if the goal is likely achieved and there is no strong evidence of failure, do not click the same slider again.\n'
+    '9. In settings-style lists, prefer clicking the full clickable row/container for an option instead of a small text-only element. If multiple nearby elements mention the same option, prefer the one whose row summary best matches the goal.\n'
+    '10. Do not rely on the title word alone. For example, to change brightness, prefer the settings row whose summary mentions brightness rather than a nearby visually similar row.\n'
+    '11. Use `answer` for questions before finishing with `status`.\n'
+    '12. Use `status` with "complete" or "infeasible" to finish.\n'
+    '13. Use `draw` to draw on the screen.\n'
+    '\n'
+    'General Tips:\n'
+    '- Pick the easiest solution. If something fails, retry and then try a different approach.\n'
+    '- For information gathering tasks, open the relevant app first, then answer the question.\n'
+    '- Always explicitly answer questions using `answer` action before finishing.\n'
+    '- If the desired state is already achieved, complete the task.\n'
 )
-
 
 ACTION_SELECTION_PROMPT_TEMPLATE = (
     PROMPT_PREFIX
     + '\nThe current user goal/request is: {goal}\n\n'
+    'Device current date context: {device_time_context}\n\n'
     'Here is a history of what you have done so far:\n{history}\n\n'
     'The current screenshot and the same screenshot with bounding boxes'
     ' and labels added are also given to you.\n'
@@ -213,6 +137,11 @@ def _generate_ui_element_description(
   Returns:
     The description for the UI element.
   """
+  def _format_coord(value: float | int) -> str:
+    if isinstance(value, float):
+      return f'{value:.3f}'
+    return str(value)
+
   element_description = f'UI element {index}: {{"index": {index}, '
   if ui_element.text:
     element_description += f'"text": "{ui_element.text}", '
@@ -220,10 +149,22 @@ def _generate_ui_element_description(
     element_description += (
         f'"content_description": "{ui_element.content_description}", '
     )
+  if ui_element.class_name:
+    element_description += f'"class_name": "{ui_element.class_name}", '
+  if ui_element.resource_id:
+    element_description += f'"resource_id": "{ui_element.resource_id}", '
   if ui_element.hint_text:
     element_description += f'"hint_text": "{ui_element.hint_text}", '
   if ui_element.tooltip:
     element_description += f'"tooltip": "{ui_element.tooltip}", '
+  if ui_element.bbox is not None:
+    element_description += (
+        '"bbox": ['
+        f'{_format_coord(ui_element.bbox.x_min)}, '
+        f'{_format_coord(ui_element.bbox.y_min)}, '
+        f'{_format_coord(ui_element.bbox.x_max)}, '
+        f'{_format_coord(ui_element.bbox.y_max)}], '
+    )
   element_description += (
       f'"is_clickable": {"True" if ui_element.is_clickable else "False"}, '
   )
@@ -295,8 +236,17 @@ def _action_selection_prompt(
     for guideline in additional_guidelines:
       extra_guidelines += f'- {guideline}\n'
 
+  try:
+    date_str, weekday = device_time_grounding.get_device_datetime()
+    device_time_context = (
+        f'{date_str} (ISO weekday {weekday}, where 1=Mon and 7=Sun)'
+    )
+  except Exception:
+    device_time_context = 'unknown'
+
   return ACTION_SELECTION_PROMPT_TEMPLATE.format(
       goal=goal,
+      device_time_context=device_time_context,
       history=history,
       ui_elements=ui_elements if ui_elements else 'Not available',
       additional_guidelines=extra_guidelines,
@@ -380,7 +330,9 @@ class M3A(base_agent.EnvironmentInteractingAgent):
         'summary': None,
         'summary_raw_response': None,
     }
-    logging.info('----------step %s----------', str(len(self.history) + 1))
+    step_num = len(self.history) + 1
+    logging.info('----------step %s----------', str(step_num))
+    print('----------step ' + str(step_num))
 
     state = self.get_post_transition_state()
     logical_screen_size = self.env.logical_screen_size
@@ -436,10 +388,10 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
 
     reason, action = m3a_utils.parse_reason_action_output(action_output)
 
-    # If the output is not in the right format, add it to step summary which
-    # will be passed to next step and return.
-    if (not reason) or (not action):
+    # If no action can be parsed, add it to step summary and return.
+    if not action:
       logging.info('Action prompt output is not in the correct format.')
+      print('Action prompt output is not in the correct format.')
       step_data['summary'] = (
           'Output for action selection is not in the correct format, so no'
           ' action is performed.'
@@ -450,9 +402,13 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
           False,
           step_data,
       )
+    if not reason:
+      reason = 'No explicit reason provided by the model.'
 
     logging.info('Action: %s', action)
     logging.info('Reason: %s', reason)
+    print('Action: ' + action)
+    print('Reason: ' + reason)
     step_data['action_reason'] = reason
 
     try:
@@ -463,6 +419,8 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
     except Exception as e:  # pylint: disable=broad-exception-caught
       logging.info('Failed to convert the output to a valid action.')
       logging.info(str(e))
+      print('Failed to convert the output to a valid action.')
+      print(str(e))
       step_data['summary'] = (
           'Can not parse the output to a valid action. Please make sure to pick'
           ' the action from the list with required parameters (if any) in the'
@@ -489,6 +447,7 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
             action_index,
             num_ui_elements,
         )
+        print('Index out of range.')
         step_data['summary'] = (
             'The parameter index is out of range. Remember the index must be in'
             ' the UI element list!'
@@ -509,6 +468,7 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
     if converted_action.action_type == 'status':
       if converted_action.goal_status == 'infeasible':
         logging.info('Agent stopped since it thinks mission impossible.')
+        print('Agent stopped since it thinks mission impossible.')
       step_data['summary'] = 'Agent thinks the request has been completed.'
       self.history.append(step_data)
       return base_agent.AgentInteractionResult(
@@ -518,12 +478,15 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
 
     if converted_action.action_type == 'answer':
       logging.info('Agent answered with: %s', converted_action.text)
+      print('Agent answered with: ' + str(converted_action.text))
 
     try:
       self.env.execute_action(converted_action)
     except Exception as e:  # pylint: disable=broad-exception-caught
       logging.info('Failed to execute action.')
       logging.info(str(e))
+      print('Failed to execute action.')
+      print(str(e))
       step_data['summary'] = (
           'Can not execute the action, make sure to select the action with'
           ' the required parameters (if any) in the correct JSON format!'
@@ -599,6 +562,7 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
     step_data['summary_prompt'] = summary_prompt
     step_data['summary'] = f'Action selected: {action}. {summary}'
     logging.info('Summary: %s', summary)
+    print('Summary: ' + summary)
     step_data['summary_raw_response'] = raw_response
 
     self.history.append(step_data)
@@ -606,3 +570,4 @@ Action: {{"action_type": "status", "goal_status": "infeasible"}}"""
         False,
         step_data,
     )
+

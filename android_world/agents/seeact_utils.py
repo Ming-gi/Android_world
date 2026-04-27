@@ -36,6 +36,10 @@ import requests
 
 # OpenAI model used for these experiments.
 _GPT_TURBO = "gpt-4-turbo-2024-04-09"
+_OPENAI_API_BASE = os.environ.get(
+    "OPENAI_API_BASE",
+    os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+).rstrip("/")
 
 VALID_ACTIONS = {
     "CLICK",
@@ -324,7 +328,7 @@ def execute_openai_request(
   }
 
   response = requests.post(
-      "https://api.openai.com/v1/chat/completions",
+      f"{_OPENAI_API_BASE}/chat/completions",
       headers=headers,
       json=payload,
   )

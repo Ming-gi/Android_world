@@ -17,6 +17,7 @@
 import contextlib
 import enum
 import os
+import platform
 import time
 from typing import Any
 from typing import cast
@@ -326,4 +327,12 @@ def get_controller(
   )
   android_env_instance = loader.load(config)
   logging.info('Setting up AndroidWorldController.')
+  
+  # On Windows, use UIAUTOMATOR instead of A11Y_FORWARDER_APP to avoid APK installation issues
+  if platform.system() == 'Windows':
+    return AndroidWorldController(
+        android_env_instance,
+        a11y_method=A11yMethod.UIAUTOMATOR,
+        install_a11y_forwarding_app=False
+    )
   return AndroidWorldController(android_env_instance)

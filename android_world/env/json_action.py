@@ -26,6 +26,7 @@ CLICK = 'click'
 DOUBLE_TAP = 'double_tap'
 INPUT_TEXT = 'input_text'
 KEYBOARD_ENTER = 'keyboard_enter'
+PRESS_KEYBOARD = 'press_keyboard'
 LONG_PRESS = 'long_press'
 NAVIGATE_BACK = 'navigate_back'
 NAVIGATE_HOME = 'navigate_home'
@@ -35,6 +36,11 @@ STATUS = 'status'
 SWIPE = 'swipe'
 UNKNOWN = 'unknown'
 WAIT = 'wait'
+DELETE = 'delete'
+DRAG_AND_DROP = 'drag_and_drop'
+DRAW = 'draw'
+LAUNCH_ADB_ACTIVITY = 'launch_adb_activity'
+CHANGE_ORIENTATION = 'change_orientation'
 
 _ACTION_TYPES = (
     CLICK,
@@ -45,11 +51,17 @@ _ACTION_TYPES = (
     NAVIGATE_HOME,
     NAVIGATE_BACK,
     KEYBOARD_ENTER,
+    PRESS_KEYBOARD,
     OPEN_APP,
     STATUS,
     WAIT,
     LONG_PRESS,
     ANSWER,
+    DELETE,
+    DRAG_AND_DROP,
+    DRAW,
+    LAUNCH_ADB_ACTIVITY,
+    CHANGE_ORIENTATION,
     UNKNOWN,
 )
 
@@ -64,6 +76,15 @@ TEXT = 'text'
 DIRECTION = 'direction'
 APP_NAME = 'app_name'
 GOAL_STATUS = 'goal_status'
+TOUCH_XY = 'touch_xy'
+LIFT_XY = 'lift_xy'
+TOUCH_INDEX = 'touch_index'
+LIFT_INDEX = 'lift_index'
+ACTIVITY_NICKNAME = 'activity_nickname'
+ORIENTATION = 'orientation'
+
+TOUCH_INDEX = 'touch_index'
+LIFT_INDEX = 'lift_index'
 
 ACTION_KEYS = [
     ACTION_TYPE,
@@ -74,6 +95,16 @@ ACTION_KEYS = [
     DIRECTION,
     APP_NAME,
     GOAL_STATUS,
+    TOUCH_XY,
+    LIFT_XY,
+    TOUCH_INDEX,
+    LIFT_INDEX,
+    ACTIVITY_NICKNAME,
+    ORIENTATION,
+    'path',
+    'delete_count',
+    'clear_text',
+    'keycode',
 ]
 
 
@@ -101,6 +132,10 @@ class JSONAction:
       simply taping, ensuring precise control over navigation and selection in
       the interface.
     clear_text: Whether to clear the text field before typing.
+    touch_xy: The start coordinates (x, y) for drag_and_drop action.
+    lift_xy: The end coordinates (x, y) for drag_and_drop action.
+    touch_index: UI element index to start dragging from.
+    lift_index: UI element index to finish dragging to.
   """
 
   action_type: Optional[str] = None
@@ -113,6 +148,18 @@ class JSONAction:
   app_name: Optional[str] = None
   keycode: Optional[str] = None
   clear_text: Optional[bool] = None
+  activity_nickname: Optional[str] = None
+  orientation: Optional[str] = None
+  # For delete actions: how many characters / units to delete (optional)
+  delete_count: Optional[int] = None
+  # For drag_and_drop actions: start and end coordinates
+  touch_xy: Optional[tuple[int, int]] = None
+  lift_xy: Optional[tuple[int, int]] = None
+  # UI element indexes for drag_and_drop
+  touch_index: Optional[int] = None
+  lift_index: Optional[int] = None
+  # For draw actions: ordered points [[x1, y1], [x2, y2], ...]
+  path: Optional[list[list[float | int]]] = None
 
   def __post_init__(self):
     if self.action_type not in _ACTION_TYPES:
@@ -127,6 +174,38 @@ class JSONAction:
       self.text = str(self.text)
     if self.keycode is not None and not self.keycode.startswith('KEYCODE_'):
       raise ValueError(f'Invalid keycode: {self.keycode}')
+    # Validate delete and drag_and_drop specific fields
+    if self.action_type == DELETE:
+      if self.delete_count is not None:
+        try:
+          self.delete_count = int(self.delete_count)
+        except Exception:
+          raise ValueError('delete_count must be an integer')
+    if self.action_type == DRAG_AND_DROP:
+      # Validate coordinate-based dragging
+      if self.touch_xy is not None or self.lift_xy is not None:
+        if self.touch_xy is None or self.lift_xy is None:
+          raise ValueError('drag_and_drop action requires both touch_xy and lift_xy coordinates or both touch_index and lift_index')
+        if not isinstance(self.touch_xy, (list, tuple)) or len(self.touch_xy) != 2:
+          raise ValueError('touch_xy must be a tuple or list of (x, y) coordinates')
+        if not isinstance(self.lift_xy, (list, tuple)) or len(self.lift_xy) != 2:
+          raise ValueError('lift_xy must be a tuple or list of (x, y) coordinates')
+      # Validate element-based dragging
+      elif self.touch_index is not None or self.lift_index is not None:
+        if self.touch_index is None or self.lift_index is None:
+          raise ValueError('drag_and_drop action requires both touch_index and lift_index or both touch_xy and lift_xy')
+        if not isinstance(self.touch_index, int) or self.touch_index < 0:
+          raise ValueError('touch_index must be a non-negative integer')
+        if not isinstance(self.lift_index, int) or self.lift_index < 0:
+          raise ValueError('lift_index must be a non-negative integer')
+      else:
+        raise ValueError('drag_and_drop action requires coordinates (touch_xy, lift_xy) or element indexes (touch_index, lift_index)')
+    if self.action_type == DRAW:
+      if self.path is None or len(self.path) < 2:
+        raise ValueError('draw action requires path with at least 2 points')
+      for point in self.path:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+          raise ValueError('each draw path point must be [x, y]')
 
   def __repr__(self) -> str:
     properties = []
@@ -197,4 +276,12 @@ def _compare_actions(a: JSONAction, b: JSONAction) -> bool:
       and a.keycode == b.keycode
       and a.direction == b.direction
       and a.goal_status == b.goal_status
+      and a.delete_count == b.delete_count
+      and a.path == b.path
+      and a.touch_xy == b.touch_xy
+      and a.lift_xy == b.lift_xy
+      and a.touch_index == b.touch_index
+      and a.lift_index == b.lift_index
+      and a.activity_nickname == b.activity_nickname
+      and a.orientation == b.orientation
   )

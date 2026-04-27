@@ -692,9 +692,16 @@ def launch_app(
   Returns:
     The name of the app that is launched.
   """
+  normalized_app_name = app_name.strip().lower()
 
-  if app_name in _DEFAULT_URIS:
-    _launch_default_app(app_name, env)
+  # In calendar tasks, some models output a generic "Calendar" app name.
+  # Route it to the benchmark app to avoid treating it as a package name.
+  if normalized_app_name == 'calendar':
+    app_name = 'simple calendar pro'
+    normalized_app_name = app_name
+
+  if normalized_app_name in _DEFAULT_URIS:
+    _launch_default_app(normalized_app_name, env)
     return app_name
 
   activity = get_adb_activity(app_name)

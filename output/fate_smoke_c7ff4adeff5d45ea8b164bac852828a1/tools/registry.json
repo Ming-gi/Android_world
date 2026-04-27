@@ -1,0 +1,30 @@
+{
+  "delete_text": {
+    "description": "Clear a text field or delete a fixed number of trailing characters.",
+    "failure_type": "delete_operation_failure",
+    "file": "E:\\Undergraduate\\android_world\\output\\fate_smoke_c7ff4adeff5d45ea8b164bac852828a1\\tools\\generated\\delete_text.py",
+    "function": "delete_text",
+    "parameters": {
+      "mode": {
+        "default": null,
+        "description": "clear_all or delete_n_chars",
+        "enum": [
+          "clear_all",
+          "delete_n_chars"
+        ],
+        "required": true,
+        "type_name": "str"
+      },
+      "n_chars": {
+        "default": null,
+        "description": "Number of characters to delete when mode is delete_n_chars.",
+        "enum": [],
+        "required": false,
+        "type_name": "int"
+      }
+    },
+    "status": "validated",
+    "tool_name": "delete_text",
+    "tool_requirement": "Support clear_all and delete_n_chars."
+  }
+}

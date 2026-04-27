@@ -40,11 +40,22 @@ _LEGACY_FAVORITES_PATH = file_utils.convert_to_posix_path(
 _BACKUP_DIR_PATH = file_utils.convert_to_posix_path(_LEGACY_FILES, 'backup')
 
 # Random location names and coords present in the pre-loaded Liechtenstein map.
+# _PRELOADED_MAP_LOCATIONS = {
+#     # keep-sorted start
+#     'Baiyunshan, Guangzhou': (22.678183, 113.973760),
+#     'Beijing Road Pedestrian Street, Guangzhou': (23.124332, 113.263730),
+#     'Canton Tower, Guangzhou': (23.109018, 113.319130),
+#     'Chimelong Tourist Resort, Guangzhou': (23.014124, 113.306046),
+#     'Chen Clan Ancestral Hall, Guangzhou': (23.129827, 113.240130),
+#     'Guangzhou Uprising Martyrs Cemetery, Guangzhou': (23.131954, 113.281876),
+#     'Huanghuagang Mausoleum, Guangzhou': (23.140450, 113.290375),
+#     # keep-sorted end,
+# }
 _PRELOADED_MAP_LOCATIONS = {
     # keep-sorted start
     'Balzers, Liechtenstein': (47.0688832, 9.5061564),
     'Bendern, Liechtenstein': (47.2122151, 9.5062101),
-    'Malbun, Liechtenstein': (47.1026191, 9.6083057),
+    'Malbun, Liechtenstein': (47.1026191, 9.6083057), 
     'Nendeln, Liechtenstein': (47.1973857, 9.5430636),
     'Oberplanken, Liechtenstein': (47.1784977, 9.5450163),
     'Planken, Liechtenstein': (47.1858882, 9.5452201),

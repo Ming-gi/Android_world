@@ -218,7 +218,7 @@ class ExecuteAdbActionTest(absltest.TestCase):
       actuation.execute_adb_action(
           action, self.screen_elements, self.screen_size, self.mock_env
       )
-      mock_generate_swipe_command.assert_called_once_with(50, 50, 50, 0)
+      mock_generate_swipe_command.assert_called_once_with(50, 80, 50, 20, 600)
       mock_issue_generic_request.assert_called_once_with(
           'command', self.mock_env
       )
@@ -309,6 +309,178 @@ class ExecuteAdbActionTest(absltest.TestCase):
     actuation.execute_adb_action(
         action, self.screen_elements, self.screen_size, self.mock_env
     )
+
+  def test_delete_clear_text(self):
+    action = json_action.JSONAction(
+        action_type='delete', index=0, clear_text=True
+    )
+    with (
+        mock.patch.object(adb_utils, 'tap_screen') as mock_tap_screen,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_tap_screen.assert_called_once_with(25, 30, self.mock_env)
+      mock_issue_generic_request.assert_called_once_with(
+          [
+              'shell',
+              'input',
+              'keycombination',
+              '113',
+              '29',
+              '&&',
+              'input',
+              'keyevent',
+              '67',
+          ],
+          self.mock_env,
+      )
+
+  def test_delete_by_count(self):
+    action = json_action.JSONAction(
+        action_type='delete', index=0, delete_count=3
+    )
+    with (
+        mock.patch.object(adb_utils, 'tap_screen') as mock_tap_screen,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_tap_screen.assert_called_once_with(25, 30, self.mock_env)
+      calls = [
+          mock.call(['shell', 'input', 'keyevent', 'KEYCODE_DEL'], self.mock_env)
+      ] * 3
+      mock_issue_generic_request.assert_has_calls(calls, any_order=False)
+
+  def test_press_keyboard(self):
+    action = json_action.JSONAction(
+        action_type=json_action.PRESS_KEYBOARD, keycode='KEYCODE_TAB'
+    )
+    with mock.patch.object(
+        adb_utils, 'press_keyboard_generic'
+    ) as mock_press_keyboard_generic:
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_press_keyboard_generic.assert_called_once_with(
+          'KEYCODE_TAB', self.mock_env
+      )
+
+  def test_drag_and_drop_by_index(self):
+    self.screen_elements.append(
+        representation_utils.UIElement(
+            bbox_pixels=representation_utils.BoundingBox(
+                x_min=60, x_max=100, y_min=10, y_max=50
+            )
+        )
+    )
+    action = json_action.JSONAction(
+        action_type='drag_and_drop', touch_index=0, lift_index=1
+    )
+    with (
+        mock.patch.object(
+            adb_utils, 'generate_drag_and_drop_command'
+        ) as mock_generate_drag_and_drop_command,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      mock_generate_drag_and_drop_command.return_value = 'command'
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_generate_drag_and_drop_command.assert_called_once_with(
+          25, 30, 80, 30, 4000
+      )
+      mock_issue_generic_request.assert_called_once_with(
+          'command', self.mock_env
+      )
+
+  def test_scroll_uses_index_zero_region(self):
+    action = json_action.JSONAction(
+        action_type='scroll', direction='down', index=0
+    )
+    with (
+        mock.patch.object(
+            adb_utils, 'generate_swipe_command'
+        ) as mock_generate_swipe_command,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      mock_generate_swipe_command.return_value = 'command'
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_generate_swipe_command.assert_called_once_with(25, 48, 25, 12, 600)
+      mock_issue_generic_request.assert_called_once_with(
+          'command', self.mock_env
+      )
+
+  def test_draw_path(self):
+    action = json_action.JSONAction(
+        action_type='draw', path=[[0.1, 0.1], [0.9, 0.9]]
+    )
+    with (
+        mock.patch.object(
+            adb_utils, 'generate_swipe_command'
+        ) as mock_generate_swipe_command,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      mock_generate_swipe_command.return_value = 'cmd'
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_generate_swipe_command.assert_called_once_with(
+          10, 10, 90, 90, duration_ms=50
+      )
+      mock_issue_generic_request.assert_called_once_with('cmd', self.mock_env)
+
+  def test_launch_adb_activity_app_drawer(self):
+    action = json_action.JSONAction(
+        action_type=json_action.LAUNCH_ADB_ACTIVITY,
+        activity_nickname='app_drawer',
+    )
+    with (
+        mock.patch.object(adb_utils, 'press_home_button') as mock_press_home,
+        mock.patch.object(
+            adb_utils, 'generate_swipe_command'
+        ) as mock_generate_swipe_command,
+        mock.patch.object(
+            adb_utils, 'issue_generic_request'
+        ) as mock_issue_generic_request,
+    ):
+      mock_generate_swipe_command.return_value = 'command'
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_press_home.assert_called_once_with(self.mock_env)
+      mock_generate_swipe_command.assert_called_once_with(50, 90, 50, 30)
+      mock_issue_generic_request.assert_called_once_with(
+          'command', self.mock_env
+      )
+
+  def test_change_orientation(self):
+    action = json_action.JSONAction(
+        action_type=json_action.CHANGE_ORIENTATION, orientation='landscape'
+    )
+    with mock.patch.object(
+        adb_utils, 'change_orientation'
+    ) as mock_change_orientation:
+      actuation.execute_adb_action(
+          action, self.screen_elements, self.screen_size, self.mock_env
+      )
+      mock_change_orientation.assert_called_once_with(
+          'landscape', self.mock_env
+      )
 
 
 if __name__ == '__main__':

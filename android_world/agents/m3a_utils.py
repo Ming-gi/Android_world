@@ -270,10 +270,36 @@ def parse_reason_action_output(
       r'Action:(.*)', raw_reason_action_output, flags=re.DOTALL
   )
   action = action_result.group(1).strip() if action_result else None
+  # Try to extract JSON from the action part first.
   if action:
     extracted = extract_json(action)
     if extracted is not None:
       action = json.dumps(extracted)
+    else:
+      # Fallback: try to find any balanced JSON object in the whole output.
+      extracted2 = extract_json_balanced(raw_reason_action_output)
+      if extracted2 is not None:
+        action = json.dumps(extracted2)
+        # If reason missing, attempt to set reason to text prior to the JSON.
+        if reason is None:
+          try:
+            idx = raw_reason_action_output.index('{')
+            reason = raw_reason_action_output[:idx].strip()
+          except ValueError:
+            reason = None
+      else:
+        action = None
+  else:
+    # No explicit Action: section. Try to extract any JSON from the whole output.
+    extracted2 = extract_json_balanced(raw_reason_action_output)
+    if extracted2 is not None:
+      action = json.dumps(extracted2)
+      if reason is None:
+        try:
+          idx = raw_reason_action_output.index('{')
+          reason = raw_reason_action_output[:idx].strip()
+        except ValueError:
+          reason = None
 
   return reason, action
 
@@ -299,6 +325,37 @@ def extract_json(s: str) -> Optional[dict[str, Any]]:
   else:
     print(f'No JSON match in {s}')
     return None
+
+
+def extract_json_balanced(s: str) -> Optional[dict[str, Any]]:
+  """Finds the first balanced-brace JSON-like substring and parses it.
+
+  This is more robust than a simple regex when the JSON contains nested
+  structures or when the model output includes extra text around the JSON.
+  """
+  start = None
+  stack = 0
+  for i, ch in enumerate(s):
+    if ch == '{':
+      if start is None:
+        start = i
+      stack += 1
+    elif ch == '}':
+      if stack > 0:
+        stack -= 1
+        if stack == 0 and start is not None:
+          candidate = s[start : i + 1]
+          # Try parsing candidate
+          try:
+            return ast.literal_eval(candidate)
+          except Exception:
+            try:
+              return json.loads(candidate)
+            except Exception:
+              # continue searching for next balanced block
+              start = None
+              stack = 0
+  return None
 
 
 def _generate_screenshot_table(task_result: dict[str, Any], i: int) -> str:

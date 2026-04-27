@@ -22,6 +22,7 @@ command-line flags.
 
 from collections.abc import Sequence
 import os
+import platform
 
 from absl import app
 from absl import flags
@@ -33,11 +34,14 @@ from android_world.agents import base_agent
 from android_world.agents import human_agent
 from android_world.agents import infer
 from android_world.agents import m3a
+from android_world.agents import multi_agent_coordinator
 from android_world.agents import random_agent
 from android_world.agents import seeact
 from android_world.agents import t3a
+from android_world.agents import task_guidelines
 from android_world.env import env_launcher
 from android_world.env import interface
+from android_world.utils import device_time_grounding
 
 logging.set_verbosity(logging.WARNING)
 
@@ -50,7 +54,16 @@ def _find_adb_directory() -> str:
   potential_paths = [
       os.path.expanduser('~/Library/Android/sdk/platform-tools/adb'),
       os.path.expanduser('~/Android/Sdk/platform-tools/adb'),
+      os.path.join(os.environ.get('LOCALAPPDATA', 'C:\\Users\\%USERNAME%\\AppData\\Local'), 'Android\\Sdk\\platform-tools\\adb.exe'),  # Windows
+      'C:\\Program Files\\Android\\Sdk\\platform-tools\\adb.exe',  # Windows默认路径
+      # 添加用户自定义的ADB路径
+      'E:\\Tool\\Android\\AndroidSDK\\platform-tools\\adb.exe',
   ]
+  # 针对Windows还需要展开环境变量
+  if platform.system() == 'Windows':
+      for i in range(len(potential_paths)):
+          if '%USERNAME%' in potential_paths[i]:
+              potential_paths[i] = os.path.expandvars(potential_paths[i])
   for path in potential_paths:
     if os.path.isfile(path):
       return path
@@ -129,7 +142,43 @@ _OUTPUT_PATH = flags.DEFINE_string(
 
 # Agent specific.
 _AGENT_NAME = flags.DEFINE_string('agent_name', 'm3a_gpt4v', help='Agent name.')
-
+_QWEN_API_KEY = flags.DEFINE_string('qwen_api_key', None, help='Qwen API key. If not provided, will use QWEN_API_KEY environment variable.')
+_CUSTOM_API_KEY = flags.DEFINE_string(
+    'custom_api_key',
+    None,
+    help=(
+        'API key for OpenAI-compatible custom provider. If not provided, '
+        'will use CUSTOM_OPENAI_API_KEY environment variable.'
+    ),
+)
+_CUSTOM_BASE_URL = flags.DEFINE_string(
+    'custom_base_url',
+    None,
+    help=(
+        'Base URL for OpenAI-compatible custom provider. If not provided, '
+        'will use CUSTOM_OPENAI_BASE_URL environment variable.'
+    ),
+)
+_CUSTOM_TEXT_MODEL = flags.DEFINE_string(
+    'custom_text_model',
+    'gpt-5',
+    help='Text model name for OpenAI-compatible custom provider.',
+)
+_CUSTOM_VISION_MODEL = flags.DEFINE_string(
+    'custom_vision_model',
+    'gpt-5',
+    help='Vision/multimodal model name for OpenAI-compatible custom provider.',
+)
+_ALLOCATION_TEMPERATURE = flags.DEFINE_float(
+    'allocation_temperature',
+    0.1,
+    'Temperature for allocation LLM (only for multi_agent_auto).',
+)
+_AGENT_TEMPERATURE = flags.DEFINE_float(
+    'agent_temperature',
+    0.3,
+    'Temperature for T3A/M3A agents in multi-agent mode.',
+)
 _FIXED_TASK_SEED = flags.DEFINE_boolean(
     'fixed_task_seed',
     False,
@@ -140,14 +189,6 @@ _FIXED_TASK_SEED = flags.DEFINE_boolean(
 
 # MiniWoB is very lightweight and new screens/View Hierarchy load quickly.
 _MINIWOB_TRANSITION_PAUSE = 0.2
-
-# Additional guidelines for the MiniWob tasks.
-_MINIWOB_ADDITIONAL_GUIDELINES = [
-    (
-        'This task is running in a mock app, you must stay in this app and'
-        ' DO NOT use the `navigate_home` action.'
-    ),
-]
 
 
 def _get_agent(
@@ -172,9 +213,142 @@ def _get_agent(
     )
   # GPT.
   elif _AGENT_NAME.value == 't3a_gpt4':
-    agent = t3a.T3A(env, infer.Gpt4Wrapper('gpt-4-turbo-2024-04-09'))
-  elif _AGENT_NAME.value == 'm3a_gpt4v':
-    agent = m3a.M3A(env, infer.Gpt4Wrapper('gpt-4-turbo-2024-04-09'))
+    agent = t3a.T3A(env, infer.Gpt4Wrapper('gpt-4'))
+  elif _AGENT_NAME.value == 't3a_gpt4o':
+    agent = t3a.T3A(env, infer.Gpt4Wrapper('gpt-4o'))
+  elif _AGENT_NAME.value == 'm3a_gpt4':
+    agent = m3a.M3A(env, infer.Gpt4Wrapper('gpt-4'))
+  elif _AGENT_NAME.value == 'm3a_gpt4o':
+    agent = m3a.M3A(env, infer.Gpt4Wrapper('gpt-4o'))
+  elif _AGENT_NAME.value == 't3a_custom':
+    agent = t3a.T3A(env, infer.OpenAICompatibleWrapper('gpt-5.4'))
+  elif _AGENT_NAME.value == 'm3a_custom':
+    agent = m3a.M3A(env, infer.OpenAICompatibleWrapper('claude-sonnet-4-6-thinking'))
+  # DeepSeek
+  elif _AGENT_NAME.value == 't3a_deepseek':
+    agent = t3a.T3A(env, infer.DeepSeekWrapper('deepseek-chat'))
+  elif _AGENT_NAME.value == 'm3a_deepseek':
+    agent = m3a.M3A(env, infer.DeepSeekWrapper('deepseek-chat'))
+  # Multi-agent auto allocation (using Qwen)
+  elif _AGENT_NAME.value == 'multi_agent_auto':
+    allocation_llm = infer.QwenWrapper(
+        model_name='qwen-turbo',
+        temperature=_ALLOCATION_TEMPERATURE.value,
+        api_key=_QWEN_API_KEY.value
+    )
+    t3a_llm = infer.QwenWrapper(
+        model_name='qwen-turbo',
+        temperature=_AGENT_TEMPERATURE.value,
+        api_key=_QWEN_API_KEY.value
+    )
+    m3a_llm = infer.QwenWrapper(
+        model_name='qwen3-vl-plus',
+        temperature=_AGENT_TEMPERATURE.value,
+        api_key=_QWEN_API_KEY.value
+    )
+    
+    coordinator = multi_agent_coordinator.MultiAgentCoordinator(
+        env=env,
+        allocation_llm=allocation_llm,
+        t3a_llm=t3a_llm,
+        m3a_llm=m3a_llm,
+    )
+    
+    class _MultiAgentWrapper(base_agent.EnvironmentInteractingAgent):
+      def __init__(self, coord):
+        super().__init__(env=coord.env, name='MultiAgent')
+        self.coordinator = coord
+        self.step_count = 0
+      
+      def step(self, goal):
+        import sys
+        self.step_count += 1
+        
+        sys.stdout.write(f'\n>>> 执行任务步骤 #{self.step_count}\n')
+        sys.stdout.flush()
+        
+        result = self.coordinator.execute_task(goal, max_steps=30)
+        decision = result.allocation_decision
+        agent_display = 'M3A (Qwen VL - 多模态)' if result.selected_agent == 'm3a' else 'T3A (Qwen Turbo - 纯文本)'
+        
+        output = f'\n{"="*70}\n'
+        output += f'✓ [Agent分配决策结果]\n'
+        output += f'  选择Agent: {agent_display}\n'
+        output += f'  置信度: {decision.confidence:.1%}\n'
+        output += f'  任务分类: {decision.task_classification}\n'
+        output += f'  推理: {decision.reasoning[:100]}...\n'
+        output += f'  执行结果: {"成功 ✓" if result.success else "失败 ✗"}\n'
+        output += f'{"="*70}\n\n'
+        
+        sys.stdout.write(output)
+        sys.stdout.flush()
+        
+        return base_agent.AgentInteractionResult(
+            result.success,
+            {'selected_agent': result.selected_agent,
+             'allocation_confidence': decision.confidence,
+             'task_classification': decision.task_classification,
+             'reasoning': decision.reasoning},
+        )
+    
+    agent = _MultiAgentWrapper(coordinator)
+    import sys
+    msg = '\n✓ 多智能体系统已初始化 (Qwen Allocation + T3A/M3A)\n  - Allocation Agent: Qwen Turbo (判断任务类型)\n  - T3A Agent: Qwen Turbo (纯文本任务)\n  - M3A Agent: Qwen VL-Plus (视觉任务)\n\n'
+    sys.stdout.write(msg)
+    sys.stdout.flush()
+  elif _AGENT_NAME.value == 'multi_agent_custom':
+    allocation_llm = infer.OpenAICompatibleWrapper(
+        model_name=_CUSTOM_TEXT_MODEL.value,
+        temperature=_ALLOCATION_TEMPERATURE.value,
+        api_key=_CUSTOM_API_KEY.value,
+        base_url=_CUSTOM_BASE_URL.value,
+    )
+    t3a_llm = infer.OpenAICompatibleWrapper(
+        model_name=_CUSTOM_TEXT_MODEL.value,
+        temperature=_AGENT_TEMPERATURE.value,
+        api_key=_CUSTOM_API_KEY.value,
+        base_url=_CUSTOM_BASE_URL.value,
+    )
+    m3a_llm = infer.OpenAICompatibleWrapper(
+        model_name=_CUSTOM_VISION_MODEL.value,
+        temperature=_AGENT_TEMPERATURE.value,
+        api_key=_CUSTOM_API_KEY.value,
+        base_url=_CUSTOM_BASE_URL.value,
+    )
+
+    coordinator = multi_agent_coordinator.MultiAgentCoordinator(
+        env=env,
+        allocation_llm=allocation_llm,
+        t3a_llm=t3a_llm,
+        m3a_llm=m3a_llm,
+    )
+
+    class _MultiAgentWrapper(base_agent.EnvironmentInteractingAgent):
+      def __init__(self, coord):
+        super().__init__(env=coord.env, name='MultiAgent')
+        self.coordinator = coord
+        self.step_count = 0
+
+      def step(self, goal):
+        self.step_count += 1
+        result = self.coordinator.execute_task(goal, max_steps=30)
+        decision = result.allocation_decision
+        return base_agent.AgentInteractionResult(
+            result.success,
+            {
+                'selected_agent': result.selected_agent,
+                'allocation_confidence': decision.confidence,
+                'task_classification': decision.task_classification,
+                'reasoning': decision.reasoning,
+            },
+        )
+
+    agent = _MultiAgentWrapper(coordinator)
+  # Qwen
+  elif _AGENT_NAME.value == 't3a_qwen':
+    agent = t3a.T3A(env, infer.QwenWrapper('deepseek-v3.2', api_key=_QWEN_API_KEY.value))
+  elif _AGENT_NAME.value == 'm3a_qwen':
+    agent = m3a.M3A(env, infer.QwenWrapper('qwen3-vl-plus', api_key=_QWEN_API_KEY.value)) 
   # SeeAct.
   elif _AGENT_NAME.value == 'seeact':
     agent = seeact.SeeAct(env)
@@ -182,13 +356,10 @@ def _get_agent(
   if not agent:
     raise ValueError(f'Unknown agent: {_AGENT_NAME.value}')
 
-  if (
-      agent.name in ['M3A', 'T3A', 'SeeAct']
-      and family
-      and family.startswith('miniwob')
-      and hasattr(agent, 'set_task_guidelines')
-  ):
-    agent.set_task_guidelines(_MINIWOB_ADDITIONAL_GUIDELINES)
+  if agent.name in ['M3A', 'T3A', 'SeeAct'] and hasattr(agent, 'set_task_guidelines'):
+    guidelines = task_guidelines.get_guidelines(family)
+    if guidelines:
+      agent.set_task_guidelines(guidelines)
   agent.name = _AGENT_NAME.value
 
   return agent
@@ -201,6 +372,10 @@ def _main() -> None:
       emulator_setup=_EMULATOR_SETUP.value,
       adb_path=_ADB_PATH.value,
   )
+
+  # Initialize device time grounding to ensure agent can read device time
+  device_time_grounding.refresh_device_time()
+  print(f'设备时间已初始化: {device_time_grounding.get_device_date()}')
 
   n_task_combinations = _N_TASK_COMBINATIONS.value
   task_registry = registry.TaskRegistry()
